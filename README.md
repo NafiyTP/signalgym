@@ -14,8 +14,40 @@ plus a full GRPO post-training pipeline (TRL, LoRA, vLLM) for small open models.
 *compute*, or to *use a tool when it helps*, and how does each regime generalise to
 harder, unseen problems?
 
-> Status: work in progress (v0.4). Environment, calibration and first GRPO runs done;
-> held-out evaluation of the trained checkpoints is running. See [Status](#status).
+## Key results
+
+GRPO with LoRA on **Qwen3-1.7B** (non-thinking), 2 seeds x 400 steps, one RTX 3090 per run.
+All numbers are on **unseen** eval problems, paired with the base model on the same problems
+(30 problems x 4 samples per cell, 95% bootstrap CI). Full tables: [results/results.md](results/results.md).
+
+1. **Large gain on the trained levels, reproducible across seeds.** Pass@1 goes from
+   **0.35 to 0.78** (seed 0) and **0.84** (seed 1). Most of the gain comes in the first 100 steps.
+2. **Compositional generalisation to an unseen harder level.** `aliasing` level 4 chains
+   carrier mixing *and* decimation; training only saw each operation alone (levels 2 and 3).
+   With a 4096-token budget: base **0.04**, seed 0 **0.84**, seed 1 **0.80**.
+3. **A failure that was a length problem, not a reasoning problem.** At 2048 tokens, seed 0
+   seemed to lose this skill (0.75 at step 200, 0.28 at step 400). Classifying every failed
+   completion showed 70 % were *truncated* and only 2 % were reasoning errors. Seed 0 grew
+   verbose on several tasks, including trained ones, while the **aggregate training metrics
+   stayed flat** (mean length 900-1100 tokens, 2-7 % truncated): the drift was hidden in the
+   average over 12 task cells. Lesson: log length per task and evaluate at several budgets.
+4. **Not every transfer is robust.** AR(1) to AR(2) (`ar_yule_walker` level 1): 0.55 for
+   seed 1, ~0 for seed 0 even at 4096 tokens. For seed 1 it also falls back from 0.35 (step 400)
+   to 0.17 (step 800) at 2048 tokens.
+5. **No transfer where hand computation is intractable**: polynomial roots of order 3 to 6,
+   16- to 64-point DFTs, AR(3) stay near 0. This motivates the tool-use condition (next step).
+6. **Format drift.** 46 % of correct answers (seed 1) end with `\boxed{}` instead of the
+   requested `<answer>` tag (accepted as a fallback). RL optimises the reward, not the instruction.
+7. **Plateau after 400 steps.** Training seed 1 to 800 steps changes nothing on held-out
+   problems: trained levels 0.84 / 0.83 / 0.84 / 0.84 / 0.84 at steps 400 to 800, OOD levels
+   between 0.20 and 0.23. More steps of the same recipe do not buy generalisation.
+
+![Held-out accuracy during training](results/fig_learning_curves.png)
+![Composition on aliasing level 4](results/fig_aliasing_l4.png)
+![Why aliasing level 4 answers fail at 2048 tokens](results/fig_aliasing_l4_outcomes.png)
+
+Regenerate every table and figure from the raw scored completions with
+`python scripts/make_report.py` (reads `outputs/`, writes `results/`).
 
 ## Quick start
 
@@ -80,28 +112,19 @@ Training uses the cells where the base model has learning signal
 (`signalgym.training.DEFAULT_TRAIN_CELLS`); evaluation covers all 30 cells, so the
 other levels measure out-of-distribution generalisation.
 
-## Status
+## Status and limitations
 
-Done:
-* 6 task families, 36 tests, reward-hacking audit (two 100 % shortcuts found and removed).
-* Zero-shot calibration of Qwen3-0.6B / 1.7B, thinking and non-thinking
-  ([SPEC.md, section 6](SPEC.md#6-zero-shot-calibration-v02-50-problems-x-4-samples-per-cell)).
-  Thinking mode at a 4096-token budget truncates 90-100 % of completions on most cells;
-  Qwen3-1.7B non-thinking is the RL starting point.
-* GRPO on Qwen3-1.7B, 2 seeds x 400 steps on one RTX 3090 each (~22 h per run). Mean
-  **training** reward per block of 50 steps:
+Done (v0.5): environment (6 task families, 36 tests, reward-hacking audit), zero-shot
+calibration of Qwen3-0.6B / 1.7B ([SPEC.md, section 6](SPEC.md#6-zero-shot-calibration-v02-50-problems-x-4-samples-per-cell)),
+GRPO on Qwen3-1.7B (2 seeds x 400 steps, seed 1 extended to 800), held-out evaluation and report.
 
-  | steps | 1-50 | 51-100 | 101-150 | 151-200 | 201-250 | 251-300 | 301-350 | 351-400 |
-  |---|---|---|---|---|---|---|---|---|
-  | seed 0 | 0.51 | 0.67 | 0.73 | 0.76 | 0.76 | 0.76 | 0.78 | 0.78 |
-  | seed 1 | 0.50 | 0.65 | 0.71 | 0.74 | 0.76 | 0.79 | 0.80 | 0.83 |
-
-  These numbers are measured on training problems. The held-out comparison with the
-  base model (in-distribution and out-of-distribution cells) is in progress.
+Limitations: 2 seeds; 30 problems per cell; "OOD" means harder levels of the same task
+families, not new tasks; general capabilities after RL (e.g. MATH-500) not yet measured;
+LoRA only, a single 1.7B model.
 
 Next:
-* Held-out results for both seeds; learning curve over checkpoints.
-* Tool-use condition (Python execution) for the cells the base model cannot solve.
+* Length control: per-task length logging and an overlong penalty (DAPO-style reward shaping).
+* Tool-use condition (Python execution) for the cells the model cannot solve by hand.
 * GRPO vs DPO on preference pairs built from the GRPO rollouts.
 * Integration as an [OpenEnv](https://github.com/huggingface/OpenEnv) environment.
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signalgym"
-version = "0.4.0.dev0"
+version = "0.5.0.dev0"
 description = "Procedural, verifiable signal-processing reasoning tasks for RL with verifiable rewards (RLVR)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,7 +13,7 @@ authors = [{ name = "Yifan Wang" }]
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "scipy>=1.10"]
+dev = ["pytest>=7", "scipy>=1.10", "matplotlib>=3.7"]
 eval = ["vllm>=0.8.5", "transformers>=4.51"]  # Qwen3 support
 train = ["trl[vllm,peft]>=1.17,<1.18", "tensorboard"]  # TRL pins a compatible vLLM
 
