@@ -35,10 +35,14 @@ from signalgym.answers import parse_numbers  # noqa: E402
 from signalgym.tasks.aliasing import fold  # noqa: E402
 from signalgym.training import DEFAULT_TRAIN_CELLS, parse_cells  # noqa: E402
 
-# validated categorical palette (dataviz reference palette, light surface)
-INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-SEED_COLORS = ["#257de0", "#f47230", "#00b894"]
-BASE_COLOR = "#9c9c9c"
+# paper-style figures: muted colours, thin lines, no in-figure titles (captions live in the README)
+INK, INK2 = "#222222", "#555555"
+SEED_COLORS = ["#3b6ea8", "#c44e52", "#55a868"]
+BASE_COLOR = "#222222"
+PAPER_RC = {"font.size": 8.5, "axes.labelsize": 8.5, "xtick.labelsize": 8, "ytick.labelsize": 8,
+            "legend.fontsize": 7.5, "axes.linewidth": 0.6, "xtick.major.width": 0.6, "ytick.major.width": 0.6,
+            "xtick.major.size": 3, "ytick.major.size": 3, "axes.edgecolor": INK, "axes.labelcolor": INK,
+            "xtick.color": INK, "ytick.color": INK, "savefig.dpi": 200}
 
 
 # ----------------------------------------------------------------------------- data
@@ -109,152 +113,117 @@ def aliasing_l4_outcomes(d: Path, n: int = 30) -> Counter:
 
 
 # ----------------------------------------------------------------------------- plotting
-def _style(ax, title, ylabel, xlabel="GRPO step"):
-    ax.set_title(title, loc="left", color=INK, fontsize=11, fontweight="bold")
-    ax.set_xlabel(xlabel, color=INK2, fontsize=9)
-    ax.set_ylabel(ylabel, color=INK2, fontsize=9)
-    ax.tick_params(colors=INK2, labelsize=8, length=0)
-    ax.grid(axis="y", color=GRID, linewidth=0.8)
-    for s in ("top", "right", "left"):
-        ax.spines[s].set_visible(False)
-    ax.spines["bottom"].set_color(AXIS)
+def _style(ax, ylabel, xlabel="GRPO step", panel=None):
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.grid(axis="y", color="#e5e5e5", linewidth=0.5)
     ax.set_axisbelow(True)
+    if panel:
+        ax.text(-0.14, 1.04, panel, transform=ax.transAxes, fontsize=10, fontweight="bold", va="bottom")
 
 
-def _label_ends(ax, items, min_gap_frac: float = 0.06):
-    """Direct labels at line ends, nudged apart vertically so they never overlap.
-    items: list of (x, y, text)."""
-    lo, hi = ax.get_ylim()
-    gap = (hi - lo) * min_gap_frac
-    placed: list[float] = []
-    for x, y, text in sorted(items, key=lambda t: t[1]):
-        yy = max(y, placed[-1] + gap) if placed else y
-        placed.append(yy)
-        ax.annotate(text, (x, y), xytext=(x, yy), textcoords="data", va="center", fontsize=8,
-                    color=INK, fontweight="bold", annotation_clip=False,
-                    xycoords="data", horizontalalignment="left")
+def _save(fig, path):
+    fig.tight_layout()
+    fig.savefig(path, bbox_inches="tight", facecolor="white")
+    import matplotlib.pyplot as plt
+    plt.close(fig)
 
 
 def fig_learning_curves(curves, base_vals, path):
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), dpi=150)
-    panels = [("train", "Trained levels, unseen problems", "pass@1"),
-              ("ood", "Untrained harder levels (OOD)", "pass@1")]
-    for ax, (key, title, yl) in zip(axes, panels):
-        _style(ax, title, yl)
-        xmax, ends = 0, []
-        for i, (run, pts) in enumerate(curves.items()):
-            xs = [0] + [p["step"] for p in pts]
-            ys = [base_vals[key]] + [p[key]["new"] for p in pts]
-            lo = [base_vals[key]] + [p[key]["new"] - (p[key]["delta"] - p[key]["lo"]) for p in pts]
-            hi = [base_vals[key]] + [p[key]["new"] + (p[key]["hi"] - p[key]["delta"]) for p in pts]
-            c = SEED_COLORS[i % len(SEED_COLORS)]
-            ax.fill_between(xs, lo, hi, color=c, alpha=0.12, linewidth=0)
-            ax.plot(xs, ys, color=c, linewidth=2, marker="o", markersize=5, label=run,
-                    markeredgecolor="white", markeredgewidth=1.5)
-            ends.append((xs[-1], ys[-1], f"{run}  {ys[-1]:.2f}"))
-            xmax = max(xmax, xs[-1])
-        ax.axhline(base_vals[key], color=BASE_COLOR, linewidth=1.5, linestyle="--")
-        ax.annotate(f"base {base_vals[key]:.2f}", (0, base_vals[key]), xytext=(4, 4), textcoords="offset points",
-                    fontsize=8, color=INK2)
-        ax.set_xlim(-10, xmax * 1.28)
-        ax.set_ylim(0, 1 if key == "train" else max(0.4, ax.get_ylim()[1]))
-        _label_ends(ax, [(x + xmax * 0.03, y, t) for x, y, t in ends])
-    axes[0].legend(frameon=False, fontsize=8, loc="lower right", labelcolor=INK2)
-    fig.text(0.01, 0.005, "Paired comparison on the same 30 eval problems per cell; shaded band = 95% bootstrap CI.",
-             fontsize=7, color=INK2)
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
-    fig.savefig(path, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 2, figsize=(7, 2.6))
+        for ax, key, panel, yl in ((axes[0], "train", "(a)", "pass@1, trained levels"),
+                                   (axes[1], "ood", "(b)", "pass@1, harder untrained levels")):
+            _style(ax, yl, panel=panel)
+            for i, (run, pts) in enumerate(curves.items()):
+                xs = [0] + [p["step"] for p in pts]
+                ys = [base_vals[key]] + [p[key]["new"] for p in pts]
+                err = [[0] + [p[key]["delta"] - p[key]["lo"] for p in pts],
+                       [0] + [p[key]["hi"] - p[key]["delta"] for p in pts]]
+                ax.errorbar(xs, ys, yerr=err, color=SEED_COLORS[i % len(SEED_COLORS)], linewidth=1.2,
+                            marker="o", markersize=3, capsize=2, elinewidth=0.7, label=run.replace("c-", ""))
+            ax.axhline(base_vals[key], color=BASE_COLOR, linewidth=0.8, linestyle=(0, (4, 3)), label="base model")
+            ax.set_ylim(0, 1 if key == "train" else 0.4)
+            ax.set_xlim(-20, None)
+        axes[0].legend(frameon=False, loc="lower right")
+        _save(fig, path)
 
 
 def fig_aliasing_l4(series, budget_pts, base_val, path):
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(6.2, 3.6), dpi=150)
-    _style(ax, "Composition on an unseen level: aliasing L4 (mixing + decimation)", "pass@1")
-    ends = []
-    for i, (run, pts) in enumerate(series.items()):
-        c = SEED_COLORS[i % len(SEED_COLORS)]
-        xs, ys = [0] + [p[0] for p in pts], [base_val] + [p[1] for p in pts]
-        ax.plot(xs, ys, color=c, linewidth=2, marker="o", markersize=5, markeredgecolor="white",
-                markeredgewidth=1.5, label=f"{run}, 2048 tokens")
-        if run in budget_pts:
-            s, v = budget_pts[run]
-            ax.plot([s], [v], marker="D", markersize=8, color="white", markeredgecolor=c, markeredgewidth=2,
-                    linestyle="none", label=f"{run}, 4096 tokens")
-            ends.append((s, v, f"{run} @4096: {v:.2f}"))
-    ax.axhline(base_val, color=BASE_COLOR, linewidth=1.5, linestyle="--")
-    ax.annotate(f"base {base_val:.2f}", (0, base_val), xytext=(4, 4), textcoords="offset points", fontsize=8, color=INK2)
-    ax.set_ylim(0, 1)
-    xmax = max(p[0] for pts in series.values() for p in pts)
-    ax.set_xlim(-10, xmax * 1.45)
-    _label_ends(ax, [(x + xmax * 0.04, y, t) for x, y, t in ends])
-    ax.legend(frameon=False, fontsize=7.5, loc="upper left", labelcolor=INK2, ncol=2)
-    fig.tight_layout()
-    fig.savefig(path, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(3.6, 2.6))
+        _style(ax, "pass@1, aliasing level 4")
+        for i, (run, pts) in enumerate(series.items()):
+            c = SEED_COLORS[i % len(SEED_COLORS)]
+            ax.plot([0] + [p[0] for p in pts], [base_val] + [p[1] for p in pts], color=c, linewidth=1.2,
+                    marker="o", markersize=3, label=f"{run.replace('c-', '')}, 2048 tok.")
+            if run in budget_pts:
+                s, v = budget_pts[run]
+                ax.plot([s], [v], marker="D", markersize=4.5, markerfacecolor="white", markeredgecolor=c,
+                        markeredgewidth=1.1, linestyle="none", label=f"{run.replace('c-', '')}, 4096 tok.")
+        ax.axhline(base_val, color=BASE_COLOR, linewidth=0.8, linestyle=(0, (4, 3)), label="base model")
+        ax.set_ylim(0, 1)
+        ax.legend(frameon=False, loc="lower right", bbox_to_anchor=(1, 0.1))
+        _save(fig, path)
 
 
 def fig_outcomes(rows, path):
     """Stacked horizontal bars: correct / reasoning error / truncated."""
     import matplotlib.pyplot as plt
 
-    cats = [("correct", SEED_COLORS[0]), ("reasoning error", "#c2c2c2"), ("truncated", SEED_COLORS[1])]
-    fig, ax = plt.subplots(figsize=(7, 0.55 * len(rows) + 1.2), dpi=150)
-    for y, (label, c) in enumerate(reversed(rows)):
-        n = sum(c.values()) or 1
-        vals = {"correct": c["correct"] / n, "truncated": c["truncated"] / n}
-        vals["reasoning error"] = 1 - vals["correct"] - vals["truncated"]
-        left = 0.0
-        for k, col in cats:
-            w = vals[k]
-            if w > 0:
-                ax.barh(y, w - 0.004, left=left, color=col, height=0.62, edgecolor="white", linewidth=2)
-                if w >= 0.08:
-                    ax.text(left + w / 2, y, f"{w:.0%}", ha="center", va="center", fontsize=8,
-                            color="white" if k != "reasoning error" else INK)
-            left += w
-    ax.set_yticks(range(len(rows)), [r[0] for r in reversed(rows)], fontsize=8, color=INK)
-    ax.set_xlim(0, 1)
-    ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0%", "25%", "50%", "75%", "100%"])
-    _style(ax, "aliasing L4 at a 2048-token budget: why answers fail", "", "share of completions")
-    ax.grid(False)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=col) for _, col in cats]
-    ax.legend(handles, [k for k, _ in cats], frameon=False, fontsize=8, ncol=3, loc="upper center",
-              bbox_to_anchor=(0.5, -0.28), labelcolor=INK2)
-    fig.tight_layout()
-    fig.savefig(path, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    cats = [("correct", SEED_COLORS[0]), ("reasoning error", "#bdbdbd"), ("truncated", SEED_COLORS[1])]
+    with plt.rc_context(PAPER_RC):
+        fig, ax = plt.subplots(figsize=(5, 0.32 * len(rows) + 0.9))
+        for y, (label, c) in enumerate(reversed(rows)):
+            n = sum(c.values()) or 1
+            vals = {"correct": c["correct"] / n, "truncated": c["truncated"] / n}
+            vals["reasoning error"] = 1 - vals["correct"] - vals["truncated"]
+            left = 0.0
+            for k, col in cats:
+                w = vals[k]
+                if w > 0:
+                    ax.barh(y, w, left=left, color=col, height=0.7, edgecolor="white", linewidth=0.8)
+                    if w >= 0.1:
+                        ax.text(left + w / 2, y, f"{w:.0%}", ha="center", va="center", fontsize=7,
+                                color="white" if k != "reasoning error" else INK)
+                left += w
+        ax.set_yticks(range(len(rows)), [r[0].replace("c-", "") for r in reversed(rows)])
+        ax.set_xlim(0, 1)
+        ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0%", "25%", "50%", "75%", "100%"])
+        ax.set_xlabel("share of completions (aliasing level 4, 2048-token budget)")
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+        handles = [plt.Rectangle((0, 0), 1, 1, color=col) for _, col in cats]
+        ax.legend(handles, [k for k, _ in cats], frameon=False, ncol=3, loc="lower center",
+                  bbox_to_anchor=(0.5, 1.0))
+        _save(fig, path)
 
 
 def fig_training(curves, path, window: int = 25):
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), dpi=150)
-    _style(axes[0], "Training reward", f"mean reward (rolling {window} steps)")
-    _style(axes[1], "Completion length during training", f"mean tokens (rolling {window} steps)")
-    ends: dict[str, list] = {"reward": [], "length": []}
-    for i, (run, c) in enumerate(curves.items()):
-        col = SEED_COLORS[i % len(SEED_COLORS)]
-        w = max(1, min(window, len(c["step"]) // 4))  # few log points: smaller window
-        k = np.ones(w) / w
-        for ax, key in ((axes[0], "reward"), (axes[1], "length")):
-            y = np.convolve(c[key], k, mode="valid")
-            x = c["step"][w - 1:]
-            ax.plot(x, y, color=col, linewidth=2, label=run)
-            ends[key].append((x[-1], y[-1], run))
-    axes[0].set_ylim(0, 1)
-    axes[1].set_ylim(0, None)
-    for ax, key in ((axes[0], "reward"), (axes[1], "length")):
-        xmax = ax.get_xlim()[1]
-        ax.set_xlim(0, xmax * 1.12)
-        _label_ends(ax, [(x + xmax * 0.015, y, t) for x, y, t in ends[key]])
-    axes[0].legend(frameon=False, fontsize=8, loc="lower right", labelcolor=INK2)
-    fig.tight_layout()
-    fig.savefig(path, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    with plt.rc_context(PAPER_RC):
+        fig, axes = plt.subplots(1, 2, figsize=(7, 2.4))
+        _style(axes[0], "training reward", panel="(a)")
+        _style(axes[1], "mean completion length (tokens)", panel="(b)")
+        for i, (run, c) in enumerate(curves.items()):
+            col = SEED_COLORS[i % len(SEED_COLORS)]
+            w = max(1, min(window, len(c["step"]) // 4))  # few log points: smaller window
+            k = np.ones(w) / w
+            for ax, key in ((axes[0], "reward"), (axes[1], "length")):
+                ax.plot(c["step"][w - 1:], np.convolve(c[key], k, mode="valid"), color=col, linewidth=1,
+                        label=run.replace("c-", ""))
+        axes[0].set_ylim(0, 1)
+        axes[1].set_ylim(0, None)
+        axes[0].legend(frameon=False, loc="lower right", title=f"rolling mean, {window} steps", title_fontsize=7)
+        _save(fig, path)
 
 
 # ----------------------------------------------------------------------------- main
