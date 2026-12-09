@@ -18,7 +18,7 @@ from pathlib import Path
 from signalgym.training import DEFAULT_TRAIN_CELLS, build_rows, make_correctness_reward, parse_cells
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3-1.7B")
     ap.add_argument("--run-name", required=True)
@@ -51,7 +51,11 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--report-to", default="tensorboard", help="tensorboard | wandb | none")
     ap.add_argument("--debug-cpu", action="store_true",
                     help="tiny-model smoke test on CPU: no vLLM server, no bf16 (generation by transformers)")
-    return ap.parse_args()
+    return ap
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    return build_parser().parse_args(argv)
 
 
 def last_checkpoint(out_dir: Path):
@@ -59,20 +63,8 @@ def last_checkpoint(out_dir: Path):
     return str(ckpts[-1]) if ckpts else None
 
 
-def main() -> None:
-    args = parse_args()
-    from datasets import Dataset
-    from peft import LoraConfig
-    from trl import GRPOConfig, GRPOTrainer
-
-    out_dir = Path(args.out) / args.run_name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "run_args.json").write_text(json.dumps(vars(args), indent=2))
-
-    cells = parse_cells(args.cells)
-    dataset = Dataset.from_list(build_rows(cells, args.train_size, args.seed))
-    print(f"{len(dataset)} training problems over {len(cells)} cells: {cells}", flush=True)
-
+def build_config(args: argparse.Namespace, out_dir: Path) -> dict:
+    """GRPOConfig keyword arguments shared by the no-tool and tool conditions."""
     cfg = dict(
         output_dir=str(out_dir),
         run_name=args.run_name,
@@ -113,9 +105,13 @@ def main() -> None:
     )
     if args.debug_cpu:
         cfg.update(use_vllm=False, bf16=False, use_cpu=True, gradient_checkpointing=False)
-    config = GRPOConfig(**cfg)
+    return cfg
 
-    peft_config = LoraConfig(
+
+def build_peft(args: argparse.Namespace):
+    from peft import LoraConfig
+
+    return LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
         lora_dropout=0.0,
@@ -123,17 +119,41 @@ def main() -> None:
         task_type="CAUSAL_LM",
     )
 
-    trainer = GRPOTrainer(
-        model=args.model,
-        reward_funcs=[make_correctness_reward(thinking=args.thinking)],
-        args=config,
-        train_dataset=dataset,
-        peft_config=peft_config,
-    )
+
+def prepare_output(args: argparse.Namespace) -> Path:
+    out_dir = Path(args.out) / args.run_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "run_args.json").write_text(json.dumps(vars(args), indent=2))
+    return out_dir
+
+
+def train(trainer, out_dir: Path) -> None:
     resume = last_checkpoint(out_dir)
     print(f"resume from: {resume}", flush=True)
     trainer.train(resume_from_checkpoint=resume)
     trainer.save_model(str(out_dir / "final"))
+
+
+def main() -> None:
+    args = parse_args()
+    from datasets import Dataset
+    from trl import GRPOConfig, GRPOTrainer
+
+    out_dir = prepare_output(args)
+    cells = parse_cells(args.cells)
+    dataset = Dataset.from_list(build_rows(cells, args.train_size, args.seed))
+    print(f"{len(dataset)} training problems over {len(cells)} cells: {cells}", flush=True)
+
+    config = GRPOConfig(**build_config(args, out_dir))
+    trainer = GRPOTrainer(
+        model=args.model,
+        reward_funcs=[make_correctness_reward(thinking=args.thinking,
+                                              max_completion_length=args.max_completion_length)],
+        args=config,
+        train_dataset=dataset,
+        peft_config=build_peft(args),
+    )
+    train(trainer, out_dir)
 
 
 if __name__ == "__main__":

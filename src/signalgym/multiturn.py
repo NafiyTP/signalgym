@@ -143,7 +143,8 @@ class Trajectory:
     def stats(self) -> dict[str, Any]:
         return {"tool_calls": self.tool_calls, "tool_errors": self.tool_errors,
                 "tool_timeouts": self.tool_timeouts, "tool_calls_refused": self.tool_calls_refused,
-                "model_tokens": self.model_tokens, "total_tokens": len(self.completion_ids),
+                "tool_observations": len(self.calls), "model_tokens": self.model_tokens,
+                "total_tokens": len(self.completion_ids),
                 "finish_reason": self.finish_reason}
 
 
@@ -267,7 +268,7 @@ class ScriptedGenerator:
         for ids, m in zip(prompts, max_tokens):
             ctx = self.tok.decode(ids)
             key = next(k for k in self.scripts if ctx.startswith(k))
-            turn = ctx.count(OUT_CLOSE)
+            turn = ctx[len(key):].count(OUT_CLOSE)  # observations appended after the prompt
             segs = self.scripts[key]
             seg = segs[turn] if turn < len(segs) else "<answer>none</answer>"
             if TOOL_CLOSE in seg:
@@ -279,3 +280,57 @@ class ScriptedGenerator:
             res.append(GenOutput(token_ids=out, text=self.tok.decode(out), logprobs=[-0.5] * len(out),
                                  finish_reason=finish))
         return res
+
+
+# --------------------------------------------------------------------------- TRL integration
+
+class HFTokenizer:
+    """Adapter from a Hugging Face tokenizer to the `Tokenizer` protocol (no special tokens added)."""
+
+    def __init__(self, tokenizer: Any):
+        self.tok = tokenizer
+
+    def encode(self, text: str) -> list[int]:
+        return list(self.tok(text, add_special_tokens=False)["input_ids"])
+
+    def decode(self, ids: Sequence[int]) -> str:
+        return self.tok.decode(list(ids), skip_special_tokens=True)
+
+    def encode_chat(self, messages: list[dict[str, str]], **chat_template_kwargs: Any) -> list[int]:
+        text = self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
+                                            **chat_template_kwargs)
+        return self.encode(text)
+
+
+def make_trl_rollout_func(tokenizer: Any, get_generate: Callable[[Any], GenerateFn],
+                          max_completion_tokens: int, max_calls: int = MAX_TOOL_CALLS,
+                          chat_template_kwargs: Optional[dict[str, Any]] = None,
+                          execute: Optional[ExecuteFn] = None, workers: int = 8) -> Callable[..., dict[str, Any]]:
+    """`rollout_func` for TRL's GRPOTrainer (1.17, experimental API).
+
+    TRL calls it with the per-process prompt list (each prompt already repeated
+    `num_generations` times by its sampler) and the trainer; we return one tool episode per
+    entry. `env_mask` marks tool tokens (0), excluded from the loss and from the
+    importance-sampling correction; the other fields reach the reward functions as kwargs.
+    `get_generate(trainer)` returns the batched generate function (e.g. built on
+    `trainer.vllm_generation.llm`).
+    """
+    tok = tokenizer if isinstance(tokenizer, HFTokenizer) else HFTokenizer(tokenizer)
+    kwargs = chat_template_kwargs if chat_template_kwargs is not None else {"enable_thinking": False}
+
+    def rollout_func(prompts: list[Any], trainer: Any) -> dict[str, Any]:
+        prompt_ids = [tok.encode_chat(p, **kwargs) if isinstance(p, list) else tok.encode(p) for p in prompts]
+        trajs = rollout(prompt_ids, get_generate(trainer), tok, max_completion_tokens, max_calls=max_calls,
+                        execute=execute, workers=workers)
+        out: dict[str, Any] = {
+            "prompt_ids": [t.prompt_ids for t in trajs],
+            "completion_ids": [t.completion_ids for t in trajs],
+            "logprobs": [t.logprobs for t in trajs],
+            "env_mask": [t.env_mask for t in trajs],
+        }
+        for key in ("tool_calls", "tool_errors", "tool_timeouts", "tool_calls_refused", "tool_observations",
+                    "model_tokens"):
+            out[key] = [t.stats()[key] for t in trajs]
+        return out
+
+    return rollout_func
