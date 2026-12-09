@@ -231,9 +231,6 @@ def test_vllm_adapter_with_fake_vllm(monkeypatch):
     assert a.logprobs == [-0.5, -1.0] and a.finish_reason == "stop"
     assert b.finish_reason == "length"
 
-    class BadLP(dict):
-        pass
-
     bad = Comp([3], "z", "stop")
     bad.logprobs = [{99: LP(-1.0)}]  # sampled token missing from the returned logprobs
     with pytest.raises(RuntimeError):
