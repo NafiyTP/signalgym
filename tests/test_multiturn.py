@@ -1,7 +1,7 @@
 """Multi-turn tool loop, driven by a scripted fake model (no GPU, no real model)."""
 
 import signalgym as sg
-from signalgym.multiturn import (EMPTY_OUTPUT, LIMIT_MESSAGE, MAX_TOOL_CALLS, UNMATCHED_MESSAGE, CharTokenizer,
+from signalgym.multiturn import (EMPTY_OUTPUT, LIMIT_MESSAGE, MAX_REFUSED, MAX_TOOL_CALLS, UNMATCHED_MESSAGE, CharTokenizer,
                                  ScriptedGenerator, defang, extract_code, rollout, score_tool_output,
                                  strip_tool_blocks)
 from signalgym.tools import ToolResult
@@ -76,6 +76,11 @@ def test_call_limit():
     assert t.tool_calls == MAX_TOOL_CALLS and t.tool_calls_refused == 2
     assert t.text.count(LIMIT_MESSAGE) == 2
     assert [c["executed"] for c in t.calls] == [True] * MAX_TOOL_CALLS + [False, False]
+    check_alignment(t)
+    # a model that never stops writing code blocks is stopped after MAX_REFUSED refusals
+    gen, [t] = run({"P:": [f"<python>print({i})</python>" for i in range(50)]})
+    assert t.finish_reason == "tool_limit" and t.tool_calls_refused == MAX_REFUSED + 1
+    assert gen.calls == MAX_TOOL_CALLS + MAX_REFUSED + 1
     check_alignment(t)
 
 
