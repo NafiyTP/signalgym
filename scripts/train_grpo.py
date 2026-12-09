@@ -15,7 +15,8 @@ import json
 import os
 from pathlib import Path
 
-from signalgym.training import DEFAULT_TRAIN_CELLS, build_rows, make_correctness_reward, parse_cells
+from signalgym.training import (DEFAULT_TRAIN_CELLS, build_rows, make_correctness_reward, make_overlong_penalty,
+                                parse_cells)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,6 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--temperature", type=float, default=0.8)
     ap.add_argument("--loss-type", default="dapo", choices=["grpo", "dr_grpo", "dapo"])
     ap.add_argument("--beta", type=float, default=0.0, help="KL coefficient (0 = no reference model)")
+    # length control (off by default)
+    ap.add_argument("--overlong-cache", type=int, default=0,
+                    help="DAPO soft overlong penalty: penalise linearly (0 to -factor) the last N tokens of the "
+                         "budget, -factor if truncated. 0 = off (default). DAPO used 4096 of 20480; e.g. 512 of 2048")
+    ap.add_argument("--overlong-factor", type=float, default=1.0, help="scale of the overlong penalty")
     # infra
     ap.add_argument("--vllm-mode", default="server", choices=["server", "colocate"],
                     help="server: separate vLLM process on another GPU; colocate: vLLM inside the trainer, same GPU")
@@ -120,6 +126,24 @@ def build_peft(args: argparse.Namespace):
     )
 
 
+def eos_token_ids(model: str) -> set[int]:
+    """End-of-turn ids, to tell truncated completions apart in the per-cell logs."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(model)
+    ids = {tok.eos_token_id, tok.pad_token_id, tok.convert_tokens_to_ids("<|im_end|>")}
+    return {i for i in ids if isinstance(i, int) and i >= 0 and i != tok.unk_token_id}
+
+
+def build_reward_funcs(args: argparse.Namespace, eos_ids=None, tool: bool = False) -> list:
+    """Verifier reward (+ per-cell accuracy, length and truncation logs), plus the optional overlong penalty."""
+    funcs = [make_correctness_reward(thinking=args.thinking, tool=tool,
+                                     max_completion_length=args.max_completion_length, eos_token_ids=eos_ids)]
+    if args.overlong_cache > 0:
+        funcs.append(make_overlong_penalty(args.max_completion_length, args.overlong_cache, args.overlong_factor))
+    return funcs
+
+
 def prepare_output(args: argparse.Namespace) -> Path:
     out_dir = Path(args.out) / args.run_name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -147,8 +171,7 @@ def main() -> None:
     config = GRPOConfig(**build_config(args, out_dir))
     trainer = GRPOTrainer(
         model=args.model,
-        reward_funcs=[make_correctness_reward(thinking=args.thinking,
-                                              max_completion_length=args.max_completion_length)],
+        reward_funcs=build_reward_funcs(args, eos_token_ids(args.model)),
         args=config,
         train_dataset=dataset,
         peft_config=build_peft(args),

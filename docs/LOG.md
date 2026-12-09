@@ -45,3 +45,17 @@ Branch `exp/tool-use`. Nothing was run on the cluster. Design: `docs/tool_use.md
   `<python>...</python>\n<output>\n0.30000000000000004\n</output>\nSo the radius is <answer>0.3</answer>`;
   TRL counts 47 model tokens out of 74 (tool tokens masked), `all/tool_calls` = 1, truncation 0.
   Not tested: the vLLM path (`make_vllm_generate`), which is the first thing the smoke test checks.
+
+### Length control (roadmap item 2), code only
+- Per-cell logs at every step, in TensorBoard (`train/cell/<task>_L<level>/{acc,format_ok,length,truncated}`
+  and `train/all/...`), both conditions; tool runs add `tool_calls, called, tool_errors, tool_timeouts,
+  tool_calls_refused, model_tokens, fake_output`. Truncated = does not end with `<|im_end|>`/EOS
+  (checked: equals TRL's `completions/clipped_ratio` on a CPU run).
+- `--overlong-cache N [--overlong-factor f]` in `scripts/train_grpo.py` (and the tool script): DAPO soft
+  overlong penalty, 0 up to `max_len - N`, linear to `-f` at `max_len`, added to the verifier reward.
+  **Off by default** (N = 0), so existing commands are unchanged. Tested equal to
+  `trl.rewards.get_soft_overlong_punishment`. Suggested run: `--overlong-cache 512` at 2048 tokens.
+- CPU check: `python scripts/train_grpo.py --model trl-internal-testing/tiny-Qwen3ForCausalLM --run-name dbg2
+  --out <scratch> --debug-cpu --max-steps 2 --train-size 16 --num-generations 4 --batch-size 4 --grad-accum 2
+  --max-completion-length 64 --overlong-cache 16 --save-steps 2`: OK, `overlong/penalty_mean` = -1 for
+  completions that all hit the 64-token budget.
