@@ -4,6 +4,8 @@ with or without the GRPO LoRA adapter, then checked by the exact verifier."""
 import random
 from threading import Thread
 
+import os
+
 import gradio as gr
 import torch
 from peft import PeftModel
@@ -13,11 +15,21 @@ import signalgym as sg
 
 BASE = "Qwen/Qwen3-1.7B"
 ADAPTER = "yifanbg/signalgym-qwen3-1.7b-grpo"
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+try:  # ZeroGPU Spaces: a GPU is attached only while a @spaces.GPU function runs
+    import spaces
+
+    gpu = spaces.GPU(duration=120)
+    ZERO_GPU = bool(os.environ.get("SPACES_ZERO_GPU"))
+except ImportError:  # plain CPU / GPU machine
+    gpu = lambda f: f  # noqa: E731
+    ZERO_GPU = False
+DEVICE = "cuda" if ZERO_GPU or torch.cuda.is_available() else "cpu"
 DTYPE = torch.bfloat16 if DEVICE == "cuda" else torch.float32
 
 tok = AutoTokenizer.from_pretrained(BASE)
-model = PeftModel.from_pretrained(AutoModelForCausalLM.from_pretrained(BASE, torch_dtype=DTYPE), ADAPTER)
+# load everything on CPU first; ZeroGPU only allows the final .to("cuda") at startup
+base_model = AutoModelForCausalLM.from_pretrained(BASE, dtype=DTYPE, device_map="cpu")
+model = PeftModel.from_pretrained(base_model, ADAPTER, torch_device="cpu")
 model.to(DEVICE).eval()
 
 TASKS = sorted(sg.TASKS)
@@ -28,6 +40,7 @@ def new_problem(task, level):
     return p.question, p, "", ""
 
 
+@gpu
 def solve(question, problem, use_adapter, max_tokens):
     if problem is None:
         yield "Generate a problem first.", ""
