@@ -81,7 +81,7 @@ Design rules, verification strategy and protocol: [SPEC.md](SPEC.md).
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                    # 106 tests
+python -m pytest                    # 116 tests
 python scripts/show_examples.py     # one problem per task and level
 ```
 
