@@ -3,3 +3,4 @@ transformers>=4.51
 peft
 accelerate
 git+https://github.com/NafiyTP/signalgym.git
+spaces
