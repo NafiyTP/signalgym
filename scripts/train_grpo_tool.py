@@ -24,8 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # for `import train_gr
 import train_grpo as base  # noqa: E402
 
 from signalgym.multiturn import MAX_TOOL_CALLS, make_trl_rollout_func, make_vllm_generate  # noqa: E402
-from signalgym.training import (DEFAULT_TRAIN_CELLS, build_tool_rows, make_correctness_reward,  # noqa: E402
-                                make_overlong_penalty, parse_cells)
+from signalgym.training import DEFAULT_TRAIN_CELLS, build_tool_rows, parse_cells  # noqa: E402
 
 # Training cells for the tool condition. Default: the no-tool cells plus the cells that are at 0
 # without a tool but solvable in a few lines of numpy (tests/test_tool_solvability.py), so that the
@@ -108,12 +107,7 @@ def main() -> None:
         max_calls=args.max_tool_calls, chat_template_kwargs={"enable_thinking": args.thinking},
         workers=args.tool_workers,
     )
-    reward_funcs = [make_correctness_reward(thinking=args.thinking, tool=True,
-                                            max_completion_length=args.max_completion_length,
-                                            eos_token_ids=eos_ids)]
-    if getattr(args, "overlong_cache", 0):
-        reward_funcs.append(make_overlong_penalty(args.max_completion_length, args.overlong_cache,
-                                                  args.overlong_factor))
+    reward_funcs = base.build_reward_funcs(args, eos_ids, tool=True)
 
     trainer = GRPOTrainer(
         model=args.model,
