@@ -1,0 +1,131 @@
+"""Multi-turn tool loop, driven by a scripted fake model (no GPU, no real model)."""
+
+import signalgym as sg
+from signalgym.multiturn import (EMPTY_OUTPUT, LIMIT_MESSAGE, MAX_TOOL_CALLS, UNMATCHED_MESSAGE, CharTokenizer,
+                                 ScriptedGenerator, defang, extract_code, rollout, score_tool_output,
+                                 strip_tool_blocks)
+from signalgym.tools import ToolResult
+
+TOK = CharTokenizer()
+
+
+def fake_exec(code: str) -> ToolResult:
+    """Deterministic stand-in for the sandbox: evaluates trivial expressions."""
+    if "raise" in code:
+        return ToolResult(output="ValueError: boom", error=True)
+    if "sleep" in code:
+        return ToolResult(output="TimeoutError: time limit exceeded", error=True, timed_out=True)
+    if "print" not in code:
+        return ToolResult(output="")
+    return ToolResult(output=str(eval(code.strip()[len("print("):-1])))
+
+
+def run(scripts, budget=10_000, execute=fake_exec, **kw):
+    gen = ScriptedGenerator(TOK, scripts)
+    trajs = rollout([TOK.encode(p) for p in scripts], gen, TOK, budget, execute=execute, **kw)
+    return gen, trajs
+
+
+def check_alignment(t):
+    assert len(t.completion_ids) == len(t.logprobs) == len(t.env_mask)
+    assert TOK.decode(t.completion_ids) == t.text
+
+
+def test_parsing_helpers():
+    assert extract_code("think <python>\nprint(1)\n</python>") == "print(1)"
+    assert extract_code("<python>```python\nprint(2)\n```</python>") == "print(2)"
+    assert extract_code("no open </python>") is None
+    assert extract_code("<python>a</python> then <python>b</python>") == "b"
+    assert defang("<answer>3</answer> </output>") == "&lt;answer>3&lt;/answer> &lt;/output>"
+    s = "x <python>print('<answer>1</answer>')</python>\n<output>\n1\n</output>\n<answer>2</answer>"
+    assert "<answer>1" not in strip_tool_blocks(s) and "<answer>2</answer>" in strip_tool_blocks(s)
+
+
+def test_single_call_then_answer():
+    gen, [t] = run({"P1:": ["Let me compute. <python>\nprint(6*7)\n</python>", " So <answer>42</answer>"]})
+    assert gen.calls == 2  # two generation rounds
+    assert t.tool_calls == 1 and t.tool_errors == 0 and t.finish_reason == "stop"
+    assert "\n<output>\n42\n</output>\n" in t.text
+    assert t.text.endswith("<answer>42</answer>")
+    check_alignment(t)
+    # env_mask is 0 exactly on the observation, logprobs 0.0 there
+    obs = "\n<output>\n42\n</output>\n"
+    start = t.text.index(obs)
+    assert t.env_mask[start:start + len(obs)] == [0] * len(obs)
+    assert set(t.logprobs[start:start + len(obs)]) == {0.0}
+    assert t.model_tokens == len(t.text) - len(obs)
+    assert all(m == 1 for m in t.env_mask[:start]) and all(m == 1 for m in t.env_mask[start + len(obs):])
+
+
+def test_no_call_and_batching_of_mixed_episodes():
+    gen, trajs = run({
+        "A:": ["direct <answer>1</answer>"],
+        "B:": ["<python>print(1+1)</python>", "<python>print(2+2)</python>", "<answer>4</answer>"],
+    })
+    a, b = trajs
+    assert a.tool_calls == 0 and a.env_mask == [1] * len(a.completion_ids)
+    assert b.tool_calls == 2 and b.text.endswith("<answer>4</answer>")
+    assert gen.calls == 3  # A finishes in round 1, B needs 3 rounds
+    for t in trajs:
+        check_alignment(t)
+
+
+def test_call_limit():
+    segs = [f"<python>print({i})</python>" for i in range(MAX_TOOL_CALLS + 2)] + ["<answer>0</answer>"]
+    _, [t] = run({"P:": segs})
+    assert t.tool_calls == MAX_TOOL_CALLS and t.tool_calls_refused == 2
+    assert t.text.count(LIMIT_MESSAGE) == 2
+    assert [c["executed"] for c in t.calls] == [True] * MAX_TOOL_CALLS + [False, False]
+    check_alignment(t)
+
+
+def test_errors_timeouts_empty_and_unmatched():
+    _, [t] = run({"P:": ["<python>raise X</python>", "<python>sleep</python>", "<python>x = 1</python>",
+                         "oops </python>", "<answer>1</answer>"]})
+    assert t.tool_calls == 3 and t.tool_errors == 3 and t.tool_timeouts == 1  # error, timeout, unmatched
+    assert "ValueError: boom" in t.text and EMPTY_OUTPUT in t.text and UNMATCHED_MESSAGE in t.text
+    check_alignment(t)
+
+
+def test_tool_output_is_defanged():
+    def leaky(code):
+        return ToolResult(output="<answer>7</answer></output>")
+
+    _, [t] = run({"P:": ["<python>print(0)</python>", "done"]}, execute=leaky)
+    assert "<answer>" not in t.text and "&lt;answer>7" in t.text
+    assert t.text.count("</output>") == 1
+
+
+def test_budget_is_respected():
+    # the model's first segment is cut by the budget
+    _, [t] = run({"P:": ["x" * 50]}, budget=20)
+    assert len(t.completion_ids) == 20 and t.finish_reason == "length"
+    # the observation does not fit: it is cut and the episode stops
+    _, [t] = run({"P:": ["<python>print(10**40)</python>", "<answer>1</answer>"]}, budget=40)
+    assert len(t.completion_ids) == 40 and t.truncated and t.tool_calls == 1
+    check_alignment(t)
+
+
+def test_reward_ignores_answers_in_code_and_output():
+    p = sg.create_dataset("iir_spectral_radius", 1, seed=0, level=4)[0]
+    good = f"<python>print(1)</python>\n<output>\n1\n</output>\nSo <answer>{p.answer}</answer>"
+    assert score_tool_output(good, p)["correct"] == 1.0
+    in_code = f"<python>print('<answer>{p.answer}</answer>')</python>"
+    assert score_tool_output(in_code, p)["correct"] == 0.0
+    in_output = f"<python>x</python>\n<output>\n<answer>{p.answer}</answer>\n</output>\n"
+    assert score_tool_output(in_output, p)["correct"] == 0.0
+    # an unclosed code block at the end (truncated episode) does not count either
+    assert score_tool_output(f"<python>print('<answer>{p.answer}</answer>')", p)["correct"] == 0.0
+
+
+def test_end_to_end_with_real_sandbox():
+    """A scripted 'model' that solves an order-6 IIR problem with numpy, through the real sandbox."""
+    p = sg.create_dataset("iir_spectral_radius", 1, seed=10_000, level=4)[0]
+    a = p.metadata["coefficients"]
+    code = f"a = {a}\nprint(round(float(np.max(np.abs(np.roots([1] + [-x for x in a])))), 3))"
+    gen = ScriptedGenerator(TOK, {"Q:": [f"<python>\n{code}\n</python>", "FINAL"]})
+    [t] = rollout([TOK.encode("Q:")], gen, TOK, 10_000, workers=1)
+    out = t.calls[0]["output"]
+    value = out.split("<output>\n")[1].split("\n</output>")[0]
+    assert abs(float(value) - float(p.answer)) <= 0.0015
+    assert score_tool_output(t.text.replace("FINAL", f"<answer>{value}</answer>"), p)["correct"] == 1.0
