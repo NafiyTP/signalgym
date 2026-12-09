@@ -14,8 +14,8 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "scipy>=1.10", "matplotlib>=3.7"]
-eval = ["vllm>=0.8.5", "transformers>=4.51"]  # Qwen3 support
-train = ["trl[vllm,peft]>=1.17,<1.18", "tensorboard"]  # TRL pins a compatible vLLM
+eval = ["vllm>=0.8.5", "transformers>=4.51", "scipy>=1.10"]  # Qwen3 support; scipy for the tool sandbox
+train = ["trl[vllm,peft]>=1.17,<1.18", "tensorboard", "scipy>=1.10"]  # TRL pins a compatible vLLM
 
 [tool.setuptools.packages.find]
 where = ["src"]
