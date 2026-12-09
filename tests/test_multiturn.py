@@ -162,3 +162,16 @@ def test_trl_rollout_func_contract():
     assert out["tool_calls"] == [1, 1, 0]
     assert out["model_tokens"][2] == len("<answer>2</answer>")
     assert out["prompt_ids"][0] == out["prompt_ids"][1]
+
+
+def test_summary_has_tool_columns():
+    from signalgym.evaluation import summarize, to_markdown
+
+    recs = [{"task": "aliasing", "level": 0, "problem_index": i, "correct": float(i % 2), "has_answer": True,
+             "closed_thinking": True, "num_tokens": 100, "finish_reason": "stop", "tool_calls": i % 3,
+             "tool_errors": 0, "model_tokens": 60} for i in range(6)]
+    [row] = summarize(recs)
+    assert row["tool_calls"] == 1.0 and abs(row["called"] - 4 / 6) < 1e-9 and row["model_tokens"] == 60
+    assert "calls | called" in to_markdown([row])
+    no_tool = [{k: v for k, v in r.items() if k not in ("tool_calls", "tool_errors", "model_tokens")} for r in recs]
+    assert "tool_calls" not in summarize(no_tool)[0]
