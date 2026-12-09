@@ -214,10 +214,12 @@ def rollout(prompt_ids: list[list[int]], generate: GenerateFn, tokenizer: Tokeni
 
 # --------------------------------------------------------------------------- backends
 
-def make_vllm_generate(llm: Any, temperature: float, top_p: float = 1.0, top_k: int = -1,
+def make_vllm_generate(llm: Any, temperature: float, top_p: float = 1.0, top_k: int = 0,
                        seed: Optional[int] = None, lora_request: Any = None,
                        min_p: float = 0.0) -> GenerateFn:
-    """Batched generation with a `vllm.LLM`, stopping on `</python>` (kept in the output)."""
+    """Batched generation with a `vllm.LLM`, stopping on `</python>` (kept in the output).
+
+    top_k = 0 disables top-k (vLLM >= 0.22, the range TRL 1.17 requires)."""
     from vllm import SamplingParams
 
     def generate(prompts: list[list[int]], max_tokens: list[int]) -> list[GenOutput]:
