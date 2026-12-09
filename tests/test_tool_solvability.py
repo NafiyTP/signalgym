@@ -1,7 +1,7 @@
 """The cells at ~0 without a tool are solvable in a few lines of numpy/scipy from the problem text alone.
 
-For iir_spectral_radius, dominant_frequency and ar_yule_walker (all levels, in particular
-L2-4), we read the numbers from the question string only (as the model would copy them),
+For iir_spectral_radius, dominant_frequency, ar_yule_walker and anomaly_index (all levels,
+in particular L2-4), we read the numbers from the question string only (as the model would copy them),
 build the short program a model could write, run it, and score the printed result with
 the task verifier. Every eval problem tested must be solved. A few problems per hard cell
 also go through the real sandbox, to check the snippets run under its restrictions.
@@ -56,10 +56,28 @@ def snippet_ar(q: str) -> str:
             "phi = solve_toeplitz(g[:p], g[1:p + 1])\n" + tail)
 
 
+def snippet_anomaly(q: str) -> str:
+    # the period is not given: fit level + trend + one sinusoid for every candidate period, keep the
+    # best fit once its largest residual is left out, answer the index of that residual
+    x = re.search(r"x = (\[.*?\])", q).group(1)
+    return (f"x = np.array({x})\nN = len(x)\nt = np.arange(N)\nbest = None\n"
+            "for P in range(2, 21):\n"
+            "    A = np.column_stack([np.ones(N), t, np.sin(2*np.pi*t/P), np.cos(2*np.pi*t/P)])\n"
+            "    keep = np.ones(N, bool)\n"
+            "    for _ in range(2):\n"
+            "        coef = np.linalg.lstsq(A[keep], x[keep], rcond=None)[0]\n"
+            "        r = x - A @ coef\n"
+            "        keep = np.ones(N, bool); keep[np.argmax(np.abs(r))] = False\n"
+            "    score = np.sum(r[keep] ** 2)\n"
+            "    if best is None or score < best[0]:\n"
+            "        best = (score, int(np.argmax(np.abs(r))))\n"
+            "print(best[1])")
+
+
 SNIPPETS = {"iir_spectral_radius": snippet_iir, "dominant_frequency": snippet_dominant,
-            "ar_yule_walker": snippet_ar}
-HARD_CELLS = [("iir_spectral_radius", l) for l in (2, 3, 4)] + \
-             [("dominant_frequency", l) for l in (2, 3, 4)] + [("ar_yule_walker", l) for l in (2, 3, 4)]
+            "ar_yule_walker": snippet_ar, "anomaly_index": snippet_anomaly}
+HARD_CELLS = [(t, l) for t in ("iir_spectral_radius", "dominant_frequency", "ar_yule_walker", "anomaly_index")
+              for l in (2, 3, 4)]
 
 
 def run_inproc(code: str) -> str:

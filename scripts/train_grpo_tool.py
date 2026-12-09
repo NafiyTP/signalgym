@@ -29,7 +29,8 @@ from signalgym.training import DEFAULT_TRAIN_CELLS, build_tool_rows, parse_cells
 # Training cells for the tool condition. Default: the no-tool cells plus the cells that are at 0
 # without a tool but solvable in a few lines of numpy (tests/test_tool_solvability.py), so that the
 # tool has something to be useful for. To be revised after the zero-shot calibration with the tool.
-DEFAULT_TOOL_TRAIN_CELLS = DEFAULT_TRAIN_CELLS + ",iir_spectral_radius:2-3,dominant_frequency:2-3,ar_yule_walker:1-3"
+DEFAULT_TOOL_TRAIN_CELLS = (DEFAULT_TRAIN_CELLS + ",iir_spectral_radius:2-3,dominant_frequency:2-3,ar_yule_walker:1-3"
+                            ",anomaly_index:2-3")
 
 
 def parse_args():
