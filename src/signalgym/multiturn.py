@@ -23,6 +23,7 @@ from .core import Problem, get_task
 from .tools import ToolResult, run_python
 
 MAX_TOOL_CALLS = 4
+MAX_REFUSED = 2  # code blocks answered with the limit message before the episode is stopped
 TOOL_OPEN, TOOL_CLOSE = "<python>", "</python>"
 OUT_OPEN, OUT_CLOSE = "<output>", "</output>"
 
@@ -128,7 +129,7 @@ class Trajectory:
     tool_errors: int = 0
     tool_timeouts: int = 0
     tool_calls_refused: int = 0  # blocks written after the limit (not executed)
-    finish_reason: str = ""  # "stop", "length" (budget exhausted)
+    finish_reason: str = ""  # "stop", "length" (budget exhausted), "tool_limit" (too many refused blocks)
     done: bool = False
     calls: list[dict[str, Any]] = field(default_factory=list)  # code + output of every call
 
@@ -150,12 +151,15 @@ class Trajectory:
 
 def rollout(prompt_ids: list[list[int]], generate: GenerateFn, tokenizer: Tokenizer,
             max_completion_tokens: int, max_calls: int = MAX_TOOL_CALLS,
-            execute: Optional[ExecuteFn] = None, workers: int = 8) -> list[Trajectory]:
+            execute: Optional[ExecuteFn] = None, workers: int = 8,
+            max_refused: int = MAX_REFUSED) -> list[Trajectory]:
     """Run one tool-augmented episode per prompt, batching generation across episodes.
 
     Each round: generate for every active episode, then run the code of the episodes that
     stopped on `</python>` (in parallel), append the observations, repeat. The completion
-    (model + tool tokens) never exceeds `max_completion_tokens`.
+    (model + tool tokens) never exceeds `max_completion_tokens`. An episode that keeps
+    writing code blocks after the limit is stopped after `max_refused` refusals (bounds the
+    number of generation rounds).
     """
     execute = execute or run_python
     trajs = [Trajectory(prompt_ids=list(p)) for p in prompt_ids]
@@ -188,6 +192,9 @@ def rollout(prompt_ids: list[list[int]], generate: GenerateFn, tokenizer: Tokeni
                     jobs.append((t, None, None, UNMATCHED_MESSAGE))
                 elif t.tool_calls >= max_calls:
                     t.tool_calls_refused += 1
+                    if t.tool_calls_refused > max_refused:
+                        t.done, t.finish_reason = True, "tool_limit"
+                        continue
                     jobs.append((t, code, None, LIMIT_MESSAGE))
                 else:
                     t.tool_calls += 1

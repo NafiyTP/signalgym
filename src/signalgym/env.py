@@ -32,7 +32,7 @@ import numpy as np
 
 from .core import Problem, get_task, item_rng
 from .evaluation import score_output
-from .multiturn import (LIMIT_MESSAGE, MAX_TOOL_CALLS, TOOL_CLOSE, TOOL_SYSTEM_PROMPT, UNMATCHED_MESSAGE,
+from .multiturn import (LIMIT_MESSAGE, MAX_REFUSED, MAX_TOOL_CALLS, TOOL_CLOSE, TOOL_SYSTEM_PROMPT, UNMATCHED_MESSAGE,
                         extract_code, format_observation, score_tool_output)
 from .tools import ToolResult, run_python
 from .training import EVAL_GUARD_N, EVAL_SEED, parse_cells
@@ -120,7 +120,7 @@ class SignalGymEnv:
         st.transcript += text
 
         wants_tool = self.tool and text.rstrip().endswith(TOOL_CLOSE)
-        too_long = st.step_count > self.max_tool_calls + 2  # bound on refused calls
+        too_long = st.tool_calls_refused >= MAX_REFUSED  # bound on refused calls (as in multiturn.rollout)
         if wants_tool and not too_long:
             code = extract_code(text)
             meta: dict[str, Any] = {"executed": False}
