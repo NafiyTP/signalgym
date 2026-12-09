@@ -119,3 +119,15 @@ def test_cold_fallback_matches():
         pytest.skip("linux only")
     r = run_python_cold("print(1 + 2)\n1/0")
     assert r.output.startswith("3") and "ZeroDivisionError" in r.output and r.error
+
+
+def test_broken_pool_falls_back_to_cold(tmp_path):
+    fake_python = tmp_path / "python"
+    fake_python.write_text("#!/bin/sh\nexit 1\n")
+    fake_python.chmod(0o755)
+    p = SandboxPool(workers=1, python=str(fake_python))
+    r = run_python("print(40 + 2)", pool=p)
+    assert p.broken and r.output == "42"
+    r = run_python("print(1)", pool=p)  # no new zygote attempt
+    assert r.output == "1"
+    p.close()

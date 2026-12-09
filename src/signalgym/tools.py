@@ -355,6 +355,7 @@ class SandboxPool:
         self._free: "queue.Queue[Optional[_Zygote]]" = queue.Queue()
         self._all: list[_Zygote] = []
         self._lock = threading.Lock()
+        self.broken = False  # set when a zygote fails to start: callers then use the cold path
         for _ in range(self.workers):
             self._free.put(None)  # started lazily
 
@@ -363,7 +364,15 @@ class SandboxPool:
         z = self._free.get()
         try:
             if z is None or not z.alive():
-                z = _Zygote(self.python, self.warm_all)
+                try:
+                    z = _Zygote(self.python, self.warm_all)
+                except RuntimeError:
+                    z = None
+                    if not self.broken:
+                        print("warning: sandbox zygote failed to start; falling back to one interpreter per call",
+                              file=sys.stderr, flush=True)
+                    self.broken = True
+                    raise
                 with self._lock:
                     self._all.append(z)
             try:
@@ -446,7 +455,10 @@ def run_python(code: str, timeout: float = DEFAULT_TIMEOUT, max_output: int = MA
     """
     if os.name != "posix" or os.environ.get("SIGNALGYM_TOOL_COLD") == "1":
         return run_python_cold(code, timeout, max_output, memory)
+    pool = pool or default_pool()
+    if pool.broken:
+        return run_python_cold(code, timeout, max_output, memory)
     try:
-        return (pool or default_pool()).run(code, timeout, max_output, memory)
+        return pool.run(code, timeout, max_output, memory)
     except RuntimeError:
         return run_python_cold(code, timeout, max_output, memory)
