@@ -92,15 +92,57 @@ def _text(completion: Any) -> str:
     return completion
 
 
-def make_correctness_reward(thinking: bool = False) -> Callable[..., list[float]]:
-    """Binary reward from the task verifier. Also logs per-task accuracy and format rate."""
+def _mean(vals: list[float]) -> float:
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def is_truncated(ids: Optional[list[int]], max_completion_length: Optional[int],
+                 eos_token_ids: Optional[set[int]] = None) -> bool:
+    """A completion is truncated if it does not end with an end-of-turn token (or, without
+    the token ids of the tokenizer, if it used the whole budget)."""
+    if ids is None or len(ids) == 0:
+        return False
+    if eos_token_ids:
+        return ids[-1] not in eos_token_ids
+    return max_completion_length is not None and len(ids) >= max_completion_length
+
+
+def log_cell_stats(log_metric: Callable[[str, float], None], cells: list[str],
+                   stats: dict[str, list[float]]) -> None:
+    """Log the mean of every statistic per cell (`cell/<task>_L<level>/<stat>`) and overall (`all/<stat>`).
+
+    `cells[i]` is the cell of completion i, `stats[name][i]` its value.
+    """
+    by_cell: dict[str, list[int]] = defaultdict(list)
+    for i, c in enumerate(cells):
+        by_cell[c].append(i)
+    for name, vals in stats.items():
+        for c, idx in by_cell.items():
+            log_metric(f"cell/{c}/{name}", _mean([vals[i] for i in idx]))
+        log_metric(f"all/{name}", _mean(vals))
+
+
+def make_correctness_reward(thinking: bool = False, tool: bool = False,
+                            max_completion_length: Optional[int] = None,
+                            eos_token_ids: Optional[set[int]] = None) -> Callable[..., list[float]]:
+    """Binary reward from the task verifier.
+
+    Logs per-task accuracy and format rate, and per cell (task, level): accuracy, mean
+    completion length, truncation rate. With `tool=True`, the completion is scored on the
+    model-written text only (code and tool-output blocks removed, see
+    `signalgym.multiturn.score_tool_output`), and the tool statistics returned by the
+    rollout (`tool_calls`, `tool_errors`, ...) are logged per cell as well.
+    """
+    if tool:
+        from .multiturn import score_tool_output
 
     def signalgym_correct(prompts, completions, answer, task, meta, log_metric: Optional[Callable] = None,
-                          **kwargs) -> list[float]:
+                          completion_ids=None, level=None, **kwargs) -> list[float]:
         rewards, per_task, fmt = [], defaultdict(list), []
         for comp, ans, t, m in zip(completions, answer, task, meta):
             p = Problem(question="", answer=ans, metadata=json.loads(m))
-            res = score_output(_text(comp), p, thinking=thinking)
+            text = _text(comp)
+            res = score_tool_output(text, p) if tool else score_output(text, p, thinking=thinking)
             rewards.append(float(res["correct"]))
             per_task[t].append(rewards[-1])
             fmt.append(float(res["has_answer"]))
@@ -108,6 +150,74 @@ def make_correctness_reward(thinking: bool = False) -> Callable[..., list[float]
             for t, vals in per_task.items():
                 log_metric(f"acc/{t}", sum(vals) / len(vals))
             log_metric("format_ok", sum(fmt) / len(fmt))
+            levels = level if level is not None else [json.loads(m).get("level", -1) for m in meta]
+            cells = [f"{t}_L{lv}" for t, lv in zip(task, levels)]
+            stats: dict[str, list[float]] = {"acc": rewards, "format_ok": fmt}
+            if completion_ids is not None:
+                stats["length"] = [float(len(ids)) for ids in completion_ids]
+                stats["truncated"] = [float(is_truncated(ids, max_completion_length, eos_token_ids))
+                                      for ids in completion_ids]
+            if tool:
+                for key in TOOL_STATS:
+                    if key in kwargs and kwargs[key] is not None:
+                        stats[key] = [float(v) for v in kwargs[key]]
+                if "tool_calls" in kwargs and kwargs["tool_calls"] is not None:
+                    stats["called"] = [float(v > 0) for v in kwargs["tool_calls"]]
+                if kwargs.get("tool_observations") is not None:  # model wrote an <output> block itself
+                    stats["fake_output"] = [float(_text(c).count("<output>") > n)
+                                            for c, n in zip(completions, kwargs["tool_observations"])]
+            log_cell_stats(log_metric, cells, stats)
         return rewards
 
     return signalgym_correct
+
+
+TOOL_STATS = ("tool_calls", "tool_errors", "tool_timeouts", "tool_calls_refused", "model_tokens")
+
+
+def overlong_penalty(length: int, max_len: int, cache: int) -> float:
+    """DAPO soft overlong punishment (Yu et al., 2025, eq. 13).
+
+    0 up to `max_len - cache` tokens, then linear down to -1 at `max_len`, -1 beyond.
+    """
+    if cache <= 0:
+        return -1.0 if length > max_len else 0.0
+    start = max_len - cache
+    if length <= start:
+        return 0.0
+    if length <= max_len:
+        return (start - length) / cache
+    return -1.0
+
+
+def make_overlong_penalty(max_len: int, cache: int, factor: float = 1.0,
+                          eos_token_ids: Optional[set[int]] = None) -> Callable[..., list[float]]:
+    """Reward function adding `factor * overlong_penalty(len)` to the verifier reward.
+
+    Length is the number of completion tokens (for the tool condition, model and tool tokens:
+    the budget is on the total). Logs the mean penalty and the fraction penalised.
+    """
+
+    def overlong(prompts, completions, completion_ids=None, log_metric: Optional[Callable] = None,
+                 **kwargs) -> list[float]:
+        if completion_ids is None:
+            raise ValueError("overlong penalty needs completion_ids (TRL >= 1.0 passes them)")
+        pens = [factor * overlong_penalty(len(ids), max_len, cache) for ids in completion_ids]
+        if log_metric is not None:
+            log_metric("overlong/penalty_mean", _mean(pens))
+            log_metric("overlong/penalised_frac", _mean([float(p < 0) for p in pens]))
+        return pens
+
+    return overlong
+
+
+def build_tool_rows(cells: list[tuple[str, int]], size: int, seed: int,
+                    system_prompt: Optional[str] = None, verbose: bool = False) -> list[dict[str, Any]]:
+    """Same rows as `build_rows` (same problems, same guards), with the tool system prompt first."""
+    from .multiturn import TOOL_SYSTEM_PROMPT
+
+    sp = system_prompt or TOOL_SYSTEM_PROMPT
+    rows = build_rows(cells, size, seed, verbose=verbose)
+    for r in rows:
+        r["prompt"] = [{"role": "system", "content": sp}] + r["prompt"]
+    return rows

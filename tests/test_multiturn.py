@@ -129,3 +129,36 @@ def test_end_to_end_with_real_sandbox():
     value = out.split("<output>\n")[1].split("\n</output>")[0]
     assert abs(float(value) - float(p.answer)) <= 0.0015
     assert score_tool_output(t.text.replace("FINAL", f"<answer>{value}</answer>"), p)["correct"] == 1.0
+
+
+class FakeHF:
+    """Minimal stand-in for a Hugging Face tokenizer (character level)."""
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": [ord(c) for c in text]}
+
+    def decode(self, ids, skip_special_tokens=True):
+        return "".join(chr(i) for i in ids)
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True, **kw):
+        assert kw == {"enable_thinking": False}
+        return "".join(f"[{m['role']}]{m['content']}" for m in messages) + "[assistant]"
+
+
+def test_trl_rollout_func_contract():
+    from signalgym.multiturn import make_trl_rollout_func, tool_prompt
+
+    prompts = [tool_prompt("Q1"), tool_prompt("Q1"), tool_prompt("Q2")]  # repeated as by TRL's sampler
+    gen = ScriptedGenerator(TOK, {
+        "[system]" + tool_prompt("Q1")[0]["content"] + "[user]Q1": ["<python>print(1)</python>", "<answer>1</answer>"],
+        "[system]" + tool_prompt("Q2")[0]["content"] + "[user]Q2": ["<answer>2</answer>"],
+    })
+    fn = make_trl_rollout_func(FakeHF(), lambda trainer: gen, max_completion_tokens=500, execute=fake_exec)
+    out = fn(prompts, trainer=None)
+    assert {"prompt_ids", "completion_ids", "logprobs", "env_mask", "tool_calls", "model_tokens"} <= set(out)
+    assert len(out["completion_ids"]) == 3
+    for c, lp, m in zip(out["completion_ids"], out["logprobs"], out["env_mask"]):
+        assert len(c) == len(lp) == len(m)
+    assert out["tool_calls"] == [1, 1, 0]
+    assert out["model_tokens"][2] == len("<answer>2</answer>")
+    assert out["prompt_ids"][0] == out["prompt_ids"][1]
