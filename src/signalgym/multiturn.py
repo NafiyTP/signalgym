@@ -239,9 +239,12 @@ def make_vllm_generate(llm: Any, temperature: float, top_p: float = 1.0, top_k: 
         for o in outs:
             c = o.outputs[0]
             lps = None
-            if c.logprobs is not None:
-                lps = [float(step[tok].logprob) if step and tok in step else 0.0
-                       for tok, step in zip(c.token_ids, c.logprobs)]
+            if c.logprobs is not None:  # logprob of the sampled token (TRL keeps the same value)
+                lps = []
+                for tok, step in zip(c.token_ids, c.logprobs):
+                    if not step or tok not in step:
+                        raise RuntimeError("vLLM did not return the sampled token's logprob")
+                    lps.append(float(step[tok].logprob))  # NaN stays NaN: TRL neutralises it
             res.append(GenOutput(token_ids=list(c.token_ids), text=c.text, logprobs=lps,
                                  finish_reason="length" if c.finish_reason == "length" else "stop"))
         return res

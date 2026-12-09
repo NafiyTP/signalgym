@@ -294,6 +294,14 @@ def _looks_like_error(text: str) -> bool:
     return head.endswith(("Error", "Exception", "Exit")) and " " not in head
 
 
+def _usable_cpus() -> int:
+    """CPUs this process may run on (the Slurm allocation, not the whole node)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
 class _Zygote:
     def __init__(self, python: str, warm_all: bool):
         self.proc = subprocess.Popen(
@@ -341,7 +349,7 @@ class SandboxPool:
     """Pool of zygotes; thread-safe. `run` blocks until a zygote is free."""
 
     def __init__(self, workers: Optional[int] = None, python: Optional[str] = None, warm_all: bool = True):
-        self.workers = workers or int(os.environ.get("SIGNALGYM_TOOL_WORKERS", min(8, os.cpu_count() or 1)))
+        self.workers = workers or int(os.environ.get("SIGNALGYM_TOOL_WORKERS", min(8, _usable_cpus())))
         self.python = python or sys.executable
         self.warm_all = warm_all
         self._free: "queue.Queue[Optional[_Zygote]]" = queue.Queue()

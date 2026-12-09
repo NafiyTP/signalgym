@@ -180,3 +180,61 @@ def test_summary_has_tool_columns():
     assert "calls | called" in to_markdown([row])
     no_tool = [{k: v for k, v in r.items() if k not in ("tool_calls", "tool_errors", "model_tokens")} for r in recs]
     assert "tool_calls" not in summarize(no_tool)[0]
+
+
+def test_vllm_adapter_with_fake_vllm(monkeypatch):
+    """make_vllm_generate: stop on </python>, one SamplingParams per prompt, sampled-token logprobs."""
+    import sys
+    import types
+    from dataclasses import dataclass
+
+    import pytest
+
+    from signalgym.multiturn import make_vllm_generate
+
+    fake = types.ModuleType("vllm")
+
+    class SamplingParams:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    fake.SamplingParams = SamplingParams
+    monkeypatch.setitem(sys.modules, "vllm", fake)
+
+    @dataclass
+    class LP:
+        logprob: float
+
+    class Comp:
+        def __init__(self, ids, text, finish, logprobs=True):
+            self.token_ids, self.text, self.finish_reason = ids, text, finish
+            self.logprobs = [{t: LP(-0.5 * t)} for t in ids] if logprobs else None
+
+    class Out:
+        def __init__(self, c):
+            self.outputs = [c]
+
+    class LLM:
+        def __init__(self, comps):
+            self.comps = comps
+
+        def generate(self, prompts, sampling_params, use_tqdm):
+            assert [p["prompt_token_ids"] for p in prompts] == [[1], [2]]
+            for sp in sampling_params:
+                assert sp.kw["stop"] == ["</python>"] and sp.kw["include_stop_str_in_output"]
+                assert sp.kw["logprobs"] == 0 and sp.kw["top_k"] == 0 and sp.kw["n"] == 1
+            assert [sp.kw["max_tokens"] for sp in sampling_params] == [5, 1]  # never 0
+            return [Out(c) for c in self.comps]
+
+    gen = make_vllm_generate(LLM([Comp([1, 2], "x</python>", "stop"), Comp([4], "y", "length")]), temperature=0.8)
+    a, b = gen([[1], [2]], [5, 0])
+    assert a.logprobs == [-0.5, -1.0] and a.finish_reason == "stop"
+    assert b.finish_reason == "length"
+
+    class BadLP(dict):
+        pass
+
+    bad = Comp([3], "z", "stop")
+    bad.logprobs = [{99: LP(-1.0)}]  # sampled token missing from the returned logprobs
+    with pytest.raises(RuntimeError):
+        make_vllm_generate(LLM([bad, bad]), temperature=0.8)([[1], [2]], [5, 1])
