@@ -99,7 +99,9 @@ def main() -> None:
     def get_generate(trainer):
         if args.debug_cpu:
             return make_debug_generate(tokenizer)
-        return make_vllm_generate(trainer.vllm_generation.llm, temperature=args.temperature, top_p=1.0)
+        vg = trainer.vllm_generation  # same sampling settings as TRL's own generation (IS correction stays exact)
+        return make_vllm_generate(vg.llm, temperature=vg.temperature, top_p=vg.top_p, top_k=vg.top_k or 0,
+                                  min_p=vg.min_p or 0.0)
 
     rollout_func = make_trl_rollout_func(
         tokenizer, get_generate, max_completion_tokens=args.max_completion_length,
