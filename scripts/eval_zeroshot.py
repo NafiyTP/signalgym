@@ -9,6 +9,8 @@ already on disk are skipped.
     python scripts/eval_zeroshot.py --model Qwen/Qwen3-1.7B --tasks aliasing convolution
     python scripts/eval_zeroshot.py --backend dummy --n 10       # pipeline test, no GPU
     python scripts/eval_zeroshot.py --model Qwen/Qwen3-0.6B --summary-only
+    python scripts/eval_zeroshot.py --model Qwen/Qwen3-1.7B --no-think --tool --max-tokens 3072   # Python tool
+    python scripts/eval_zeroshot.py --backend dummy --tool --n 2                                   # no GPU
 
 Eval problems use seed 10_000 by default, kept separate from any training seed.
 """
@@ -23,6 +25,7 @@ from pathlib import Path
 
 import signalgym as sg
 from signalgym.evaluation import read_jsonl, score_output, summarize, to_markdown
+from signalgym.multiturn import MAX_TOOL_CALLS, score_tool_output, tool_prompt
 
 # Qwen3 recommended sampling settings
 SAMPLING = {
@@ -48,6 +51,10 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--adapter", default=None, help="LoRA checkpoint directory to evaluate on top of --model")
     ap.add_argument("--tag", default=None, help="name of the output folder (default: derived from model/adapter)")
     ap.add_argument("--summary-only", action="store_true", help="only rebuild the summary from chunks")
+    ap.add_argument("--tool", action="store_true",
+                    help="Python tool condition (docs/tool_use.md): multi-turn, --max-tokens is the total budget "
+                         "(model + tool tokens)")
+    ap.add_argument("--max-tool-calls", type=int, default=MAX_TOOL_CALLS)
     return ap.parse_args()
 
 
@@ -67,6 +74,14 @@ def make_vllm_generator(args, thinking):
               max_model_len=args.max_tokens + 1024, enable_prefix_caching=True, seed=args.seed, **lora_kwargs)
     sp = SamplingParams(n=args.samples, max_tokens=args.max_tokens, seed=args.seed, **SAMPLING[thinking])
 
+    if args.tool:
+        from signalgym.multiturn import HFTokenizer, make_vllm_generate
+
+        htok = HFTokenizer(tok)
+        vgen = make_vllm_generate(llm, seed=args.seed, lora_request=lora_req, **SAMPLING[thinking])
+        return make_tool_generator(args, vgen, htok,
+                                   lambda p: htok.encode_chat(tool_prompt(p.question), enable_thinking=thinking))
+
     def generate(problems):
         prompts = [
             tok.apply_chat_template([{"role": "user", "content": p.question}], tokenize=False,
@@ -79,9 +94,40 @@ def make_vllm_generator(args, thinking):
     return generate
 
 
+def make_tool_generator(args, vgen, tok, encode_prompt):
+    """Tool condition: `args.samples` independent multi-turn episodes per problem.
+
+    Returns, per problem, a list of (text, total tokens, finish reason, tool stats)."""
+    from signalgym.multiturn import rollout
+
+    def generate(problems):
+        prompt_ids = [encode_prompt(p) for p in problems for _ in range(args.samples)]
+        trajs = rollout(prompt_ids, vgen, tok, args.max_tokens, max_calls=args.max_tool_calls)
+        res = []
+        for i in range(len(problems)):
+            chunk = trajs[i * args.samples:(i + 1) * args.samples]
+            res.append([(t.text, len(t.completion_ids), t.finish_reason, t.stats()) for t in chunk])
+        return res
+
+    return generate
+
+
 def make_dummy_generator(args, thinking):
     """Fake model: right half the time, sometimes truncated. Only for pipeline tests."""
     rnd = random.Random(0)
+    if args.tool:  # one real sandbox call, then the reference answer half of the time
+        from signalgym.multiturn import CharTokenizer, ScriptedGenerator
+
+        ctok = CharTokenizer()
+        state: dict = {}
+
+        def encode_prompt(p):
+            key = f"[{len(state)}]"
+            state[key] = ["<python>\nprint(np.sqrt(2))\n</python>",
+                          f"<answer>{p.answer if rnd.random() < 0.5 else 0}</answer>"]
+            return ctok.encode(key)
+
+        return make_tool_generator(args, ScriptedGenerator(ctok, state), ctok, encode_prompt)
 
     def generate(problems):
         res = []
@@ -115,13 +161,16 @@ def write_summary(out_dir: Path, tag: str, args) -> None:
 def main() -> None:
     args = parse_args()
     thinking = not args.no_think
+    if args.tool and thinking and args.backend == "vllm":
+        raise SystemExit("--tool supports non-thinking mode only (add --no-think): code blocks inside <think> "
+                         "are not handled")
     if args.tag:
         tag = args.tag
     else:
         tag = "dummy" if args.backend == "dummy" else args.model.split("/")[-1]
         if args.adapter:  # e.g. outputs/grpo/r1-baseline/checkpoint-100 -> r1-baseline-checkpoint-100
             tag = "-".join(Path(args.adapter).resolve().parts[-2:])
-        tag += ("-think" if thinking else "-nothink") + f"-{args.max_tokens}"
+        tag += ("-think" if thinking else "-nothink") + ("-tool" if args.tool else "") + f"-{args.max_tokens}"
     out_dir = Path(args.out) / tag
     out_dir.mkdir(parents=True, exist_ok=True)
     if args.summary_only:
@@ -147,11 +196,12 @@ def main() -> None:
         ntok = 0
         with open(tmp, "w") as f:
             for p, comps in zip(problems, outputs):
-                for j, (text, n, finish) in enumerate(comps):
+                for j, (text, n, finish, *extra) in enumerate(comps):
                     ntok += n
+                    scored = score_tool_output(text, p) if args.tool else score_output(text, p, thinking)
                     r = {"task": task, "level": level, "problem_index": p.metadata["index"], "sample": j,
                          "answer": p.answer, "num_tokens": n, "finish_reason": finish,
-                         **score_output(text, p, thinking), "output": text}
+                         **scored, **(extra[0] if extra else {}), "output": text}
                     f.write(json.dumps(r) + "\n")
         tmp.rename(path)  # atomic: a killed job never leaves a half-written chunk
         acc = sum(r["correct"] for r in read_jsonl(path)) / (len(problems) * args.samples)

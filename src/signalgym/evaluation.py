@@ -73,12 +73,21 @@ def summarize(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         pp = np.array(per_problem)
         lo, hi = bootstrap_ci(pp)
         k = len(next(iter(probs.values())))
+        comps_all = [x for comps in probs.values() for x in comps]
+        tool = {}
+        if "tool_calls" in comps_all[0]:  # tool condition
+            tool = {
+                "tool_calls": float(np.mean([x["tool_calls"] for x in comps_all])),
+                "called": float(np.mean([x["tool_calls"] > 0 for x in comps_all])),
+                "tool_errors": float(np.mean([x.get("tool_errors", 0) for x in comps_all])),
+                "model_tokens": float(np.mean([x.get("model_tokens", x["num_tokens"]) for x in comps_all])),
+            }
         rows.append({
             "task": task, "level": level, "problems": len(pp), "samples": k,
             "pass@1": float(pp.mean()), "ci_low": lo, "ci_high": hi,
             f"pass@{k}": float(np.mean(pk)),
             "format_ok": float(np.mean(fmt)), "thinking_closed": float(np.mean(closed)),
-            "truncated": float(np.mean(trunc)), "mean_tokens": float(np.mean(length)),
+            "truncated": float(np.mean(trunc)), "mean_tokens": float(np.mean(length)), **tool,
         })
     return rows
 
@@ -87,14 +96,19 @@ def to_markdown(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return "(no results)"
     k = rows[0]["samples"]
-    head = (f"| task | lvl | pass@1 [95% CI] | pass@{k} | format | truncated | tokens |\n"
-            "|---|---:|---|---:|---:|---:|---:|")
+    tool = "tool_calls" in rows[0]
+    head = (f"| task | lvl | pass@1 [95% CI] | pass@{k} | format | truncated | tokens |"
+            + (" calls | called | model tokens |" if tool else "") + "\n"
+            "|---|---:|---|---:|---:|---:|---:|" + ("---:|---:|---:|" if tool else ""))
     lines = [head]
     for r in rows:
-        lines.append(
+        line = (
             f"| {r['task']} | {r['level']} | {r['pass@1']:.2f} [{r['ci_low']:.2f}, {r['ci_high']:.2f}] "
             f"| {r[f'pass@{k}']:.2f} | {r['format_ok']:.2f} | {r['truncated']:.2f} | {r['mean_tokens']:.0f} |"
         )
+        if tool:
+            line += f" {r['tool_calls']:.2f} | {r['called']:.2f} | {r['model_tokens']:.0f} |"
+        lines.append(line)
     return "\n".join(lines)
 
 
