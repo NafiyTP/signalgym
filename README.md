@@ -81,7 +81,7 @@ Design rules, verification strategy and protocol: [SPEC.md](SPEC.md).
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                    # 36 tests
+python -m pytest                    # 106 tests
 python scripts/show_examples.py     # one problem per task and level
 ```
 
@@ -92,6 +92,28 @@ problems = sg.create_dataset("iir_spectral_radius", size=1000, seed=0, levels=[0
 print(problems[0].question)
 reward = sg.score(model_response, problems[0])   # 1.0 if the last <answer> block is correct
 ```
+
+### Environment interface (`reset()` / `step()`, OpenEnv style)
+
+`signalgym.env.SignalGymEnv` follows the [OpenEnv](https://github.com/meta-pytorch/OpenEnv) API
+(`reset()` returns an observation, `step(action)` returns an observation with `reward` and `done`,
+`state` describes the episode), without depending on the `openenv` package. Single turn, or with a
+sandboxed Python tool (numpy / scipy, 5 s, no files, no network, 4 calls; see
+[docs/tool_use.md](docs/tool_use.md)):
+
+```python
+from signalgym.env import Action, SignalGymEnv
+
+env = SignalGymEnv(cells="iir_spectral_radius:2-4", seed=0, tool=True)
+obs = env.reset()                    # obs.messages = [system prompt, question]
+obs = env.step(Action("<python>\nprint(np.abs(np.roots([1, -0.5, 0.06])).max())\n</python>"))
+print(obs.text)                      # "<output>\n0.3...\n</output>", obs.done is False
+obs = env.step(Action("The spectral radius is <answer>0.300</answer>"))
+print(obs.reward, obs.done)          # verifier reward (0.0 or 1.0), True
+```
+
+With `tool=False`, `step` takes the full response and ends the episode. Training problems never
+overlap the first 200 evaluation problems of a cell (same guard as `signalgym.training`).
 
 ## Reproducing the study
 
@@ -123,8 +145,11 @@ Next:
 
 * General-capability check before and after RL.
 * Length control: per-task length logging and an overlong penalty.
-* Tool-use condition (Python execution) for the cells the model cannot solve by hand.
-* Integration as an [OpenEnv](https://github.com/huggingface/OpenEnv) environment.
+* Tool-use condition (Python execution) for the cells the model cannot solve by hand: environment,
+  sandbox and GRPO script ready (`scripts/train_grpo_tool.py`, design in [docs/tool_use.md](docs/tool_use.md)),
+  runs pending.
+* Integration as an [OpenEnv](https://github.com/meta-pytorch/OpenEnv) environment: the `reset()` / `step()`
+  interface exists (`signalgym.env`), the OpenEnv server wrapper does not yet.
 
 ## Citation
 
