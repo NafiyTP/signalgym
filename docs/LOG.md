@@ -99,6 +99,10 @@ Branch `exp/tool-use`. Nothing was run on the cluster. Design: `docs/tool_use.md
   unusable, hence the zygote pool (~10 ms per call once warm). On the cluster a cold call would be ~0.5 s;
   the pool is still worth it (up to 128 x 4 calls per step).
 - TRL's native `tools=` needs JSON tool calls and transformers >= 5; not suited (see decisions above).
+- No cluster access from the PC: `ssh cluster` (gpu-gw.enst.fr, user ywang-24) refused the key in
+  `~/.ssh/id_rsa`, `cluster-ext` (via ssh.enst.fr) refused it too, and one password attempt was rejected
+  (`Permission denied (publickey,password)`). Nothing was submitted or run on the cluster. To fix from
+  the PC: `ssh cluster` by hand (school VPN may be needed), then `ssh-copy-id cluster`.
 
 **What to look at in the smoke test**
 - `logs/sg-grpotool-<job>.out`: the `sandbox: [...]` line, no `zygote failed` warning, step time.
